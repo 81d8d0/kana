@@ -1,4 +1,4 @@
-const CACHE_VERSION = '26.9.06';
+const CACHE_VERSION = '26.12.09';
 const CACHE_NAME = `kana-${CACHE_VERSION}`;
 const FONT_CACHE_NAME = `kana-fonts-${CACHE_VERSION}`;
 const CORE_ASSETS = [
@@ -19,7 +19,7 @@ self.addEventListener('install', (event) => {
         caches.open(CACHE_NAME).then((cache) => {
             return Promise.allSettled(
                 CORE_ASSETS.map((asset) =>
-                    cache.add(asset).catch((err) => {
+                    cache.add(new Request(asset, { cache: 'reload' })).catch((err) => {
                         console.warn(`[SW] Failed to cache asset: ${asset}`, err);
                     })
                 )
@@ -67,14 +67,17 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(
             fetch(event.request)
                 .then((response) => {
-                    const responseClone = response.clone();
-                    caches.open(CACHE_NAME).then((cache) => {
-                        cache.put(event.request, responseClone);
-                    });
+                    // 正常な応答のみキャッシュ（404/500 で既存の離線ページを上書きしない）
+                    if (response && response.ok) {
+                        const responseClone = response.clone();
+                        caches.open(CACHE_NAME).then((cache) => {
+                            cache.put(event.request, responseClone);
+                        });
+                    }
                     return response;
                 })
                 .catch(() => {
-                    return caches.match(event.request);
+                    return caches.match(event.request, { ignoreSearch: true });
                 })
         );
         return;

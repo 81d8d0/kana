@@ -103,6 +103,23 @@
         return String(str || '').replace(EMOJI_REGEX, '');
     }
 
+    const MAX_PRACTICE_CHARS = 1500;
+
+    // フレーズ集の検証（index.html / line.html 共用）
+    // 戻り値: { ok: true, phrases } または { ok: false, message }
+    function validatePhrasePool(rawText) {
+        const phrases = stripEmojis(rawText).split(/\r?\n/).map(w => w.trim()).filter(w => w.length > 0);
+        if (phrases.length === 0) return { ok: false, message: 'フレーズ集は空にできません。' };
+        const lengths = phrases.map(w => Array.from(w).length);
+        if (lengths.some(n => n > MAX_PRACTICE_CHARS)) {
+            return { ok: false, message: '1,500文字以内の文章を入力してください。' };
+        }
+        if (lengths.reduce((a, b) => a + b, 0) > MAX_PRACTICE_CHARS) {
+            return { ok: false, message: '合計1,500文字以内で入力してください。' };
+        }
+        return { ok: true, phrases };
+    }
+
     function setAppHeight() {
         if (typeof document === 'undefined' || typeof window === 'undefined') return;
         document.documentElement.style.setProperty('--app-height', `${window.innerHeight}px`);
@@ -168,8 +185,16 @@
                 }
             }
 
-            if (pendingMap[targetChar] && pendingMap[targetChar].includes(inputChar)) {
-                return 'pending';
+            if (pendingMap[targetChar]) {
+                // 片假名目標允許以平假名輸入（correct-kata），中間狀態也比照轉成片假名再比對
+                let candidate = inputChar;
+                const inputCode = inputChar.charCodeAt(0);
+                if (targetIsKata && inputCode >= 0x3041 && inputCode <= 0x3096) {
+                    candidate = String.fromCharCode(inputCode + 0x60);
+                }
+                if (pendingMap[targetChar].includes(candidate)) {
+                    return 'pending';
+                }
             }
 
             if (/^[a-zA-Z]$/.test(inputChar)) {
@@ -322,9 +347,8 @@
             let isComplete = false;
 
             if (mode === 'line') {
-                if (totalInput >= totalTarget) {
-                    isComplete = true;
-                }
+                // 超出長度直接完成；剛好等長時，最後一字仍在濁點／小字途中則不完成
+                isComplete = totalInput > totalTarget || (totalInput === totalTarget && !hasPendingAtEnd);
             } else if (mode === 'classic') {
                 if (currentInputStr === targetStr) {
                     isComplete = true;
@@ -971,6 +995,8 @@
     global.ModalManager = ModalManager;
     global.UiFeedback = UiFeedback;
     global.stripEmojis = stripEmojis;
+    global.validatePhrasePool = validatePhrasePool;
+    global.MAX_PRACTICE_CHARS = MAX_PRACTICE_CHARS;
     global.EMOJI_REGEX = EMOJI_REGEX;
     global.setAppHeight = setAppHeight;
     global.ThemeManager = ThemeManager;
@@ -986,6 +1012,8 @@
             isTestableKana,
             afterNextPaint,
             stripEmojis,
+            validatePhrasePool,
+            MAX_PRACTICE_CHARS,
             EMOJI_REGEX,
             setAppHeight,
             KanaMatcher,

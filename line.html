@@ -598,6 +598,8 @@
         let turnIndex = 0;
         let turnErrorAccum = 0;
         let turnTotalAccum = 0;
+        // 完了済みターンの入力文字数（CPM を全ターン通算で計算するため）
+        let completedTurnChars = 0;
 
         const chatArea = document.getElementById('chat-area');
         const inputEl = document.getElementById('kana-input');
@@ -622,7 +624,7 @@
         }
         inputEl.addEventListener('focus', restoreCaretToEnd);
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && !inputEl.disabled) {
+            if (document.visibilityState === 'visible' && !inputEl.disabled && !ModalManager.isAnyOpen()) {
                 inputEl.focus();
                 restoreCaretToEnd();
             }
@@ -658,6 +660,7 @@
             turnIndex = 0;
             turnErrorAccum = 0;
             turnTotalAccum = 0;
+            completedTurnChars = 0;
 
             if (customText) {
                 turnQueue = [customText];
@@ -677,6 +680,7 @@
             turnIndex = 0;
             turnErrorAccum = 0;
             turnTotalAccum = 0;
+            completedTurnChars = 0;
             beginTurn(turnQueue[0]);
         }
 
@@ -711,6 +715,7 @@
             turnIndex = 0;
             turnErrorAccum = 0;
             turnTotalAccum = 0;
+            completedTurnChars = 0;
             
             if (turnQueue.length > 0) {
                 beginTurn(turnQueue[0]);
@@ -817,7 +822,7 @@
             const checkResult = typingChecker.check(inputChars, { isComposing });
             cumulativeMistakes = checkResult.cumulativeMistakes;
 
-            CpmTracker.onKeystroke(inputChars.length);
+            CpmTracker.onKeystroke(completedTurnChars + inputChars.length);
             progressEl.textContent = `${Math.min(inputChars.length, currentArticleChars.length)} / ${currentArticleChars.length}`;
             rightBubbleEl.textContent = currentInput || '...';
 
@@ -872,9 +877,12 @@
                     isCompleting = true;
                     turnErrorAccum += cumulativeMistakes;
                     turnTotalAccum += totalTestableCount;
+                    const finishedTurnChars = inputChars.length;
                     turnIndex++;
                     
                     setTimeout(() => {
+                        // 入力欄がクリアされる直前に加算（二重計上を避ける）
+                        completedTurnChars += finishedTurnChars;
                         beginTurn(turnQueue[turnIndex]);
                     }, 400);
                 } else {
@@ -992,7 +1000,7 @@
             }
         }
 
-        CpmTracker.configure({ getInputLength: () => inputEl.value.length, isReadOnly: () => inputEl.disabled });
+        CpmTracker.configure({ getInputLength: () => completedTurnChars + Array.from(inputEl.value).length, isReadOnly: () => inputEl.disabled });
         inputEl.addEventListener('input', checkInput);
 
         return {
@@ -1001,7 +1009,7 @@
             replay,
             getPool: () => activePool,
             setPool: (p) => { activePool = p; SafeStorage.set('kana_practice_custom_pool', JSON.stringify(p)); },
-            resetPool: () => { activePool = DEFAULT_POOL; SafeStorage.set('kana_practice_custom_pool', JSON.stringify(DEFAULT_POOL)); },
+            resetPool: () => { activePool = DEFAULT_POOL.slice(); SafeStorage.remove('kana_practice_custom_pool'); },
             getGroupKey: (idx) => shuffle(ALL_KEYS_GROUPS[idx].split(/\s+/)).join('')
         };
     })();
@@ -1101,13 +1109,12 @@
             UiFeedback.alert('リセットしました。');
         };
         document.getElementById('save-edit-btn').onclick = () => {
-            const rawText = stripEmojis(document.getElementById('edit-textarea').value);
-            const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-            if (lines.length === 0) {
-                UiFeedback.alert('フレーズ集は空にできません。');
+            const result = validatePhrasePool(document.getElementById('edit-textarea').value);
+            if (!result.ok) {
+                UiFeedback.alert(result.message);
                 return;
             }
-            PracticeEngine.setPool(lines);
+            PracticeEngine.setPool(result.phrases);
             ModalManager.close(editModal);
             PracticeEngine.init();
         };
@@ -1125,6 +1132,9 @@
 
         HistoryUI.bind();
     }
+
+    // bfcache から復元された場合（戻るジェスチャー等）、別ページで変更したテーマ／フレーズ集を反映するため再読み込み
+    window.addEventListener('pageshow', (e) => { if (e.persisted) window.location.reload(); });
 
     let initialized = false;
     function bootstrap() {

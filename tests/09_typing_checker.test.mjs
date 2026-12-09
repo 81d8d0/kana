@@ -134,3 +134,33 @@ test('test-helper: findChromeExecutable resolves valid string', () => {
     const execPath = findChromeExecutable();
     assert.ok(typeof execPath === 'string' && execPath.length > 0, 'Should find executable string');
 });
+
+test('KanaMatcher: Katakana target accepts Hiragana mid-input as pending (濁音・半濁音・小書き)', () => {
+    const { KanaMatcher } = globalThis;
+    assert.equal(KanaMatcher.classify('ガ', 'か'), 'pending');
+    assert.equal(KanaMatcher.classify('パ', 'は'), 'pending');
+    assert.equal(KanaMatcher.classify('パ', 'ば'), 'pending');
+    assert.equal(KanaMatcher.classify('ョ', 'よ'), 'pending');
+    assert.equal(KanaMatcher.classify('ヴ', 'う'), 'pending');
+    assert.equal(KanaMatcher.classify('が', 'カ'), 'error', 'Hiragana target still rejects Katakana input');
+
+    const checker = new TypingChecker('アガ', { mode: 'document' });
+    checker.check('あか');
+    checker.check('あが');
+    assert.equal(checker.cumulativeMistakes, 0, 'Committed hiragana mid-state must not count as a mistake');
+});
+
+test('TypingChecker: LINE mode waits for pending last char (濁点・小書き)', () => {
+    const checker = new TypingChecker('きっぷ', { mode: 'line' });
+    assert.equal(checker.check('きっふ').isComplete, false);
+    assert.equal(checker.check('きっぷ').isComplete, true);
+    assert.equal(checker.check('きっぷあ').isComplete, true, 'Overflow still completes');
+});
+
+test('validatePhrasePool: shared length caps and emoji stripping', () => {
+    const { validatePhrasePool } = globalThis;
+    assert.equal(validatePhrasePool('🍣\n \n').ok, false);
+    assert.equal(validatePhrasePool('あ'.repeat(1501)).ok, false);
+    assert.equal(validatePhrasePool('あ'.repeat(1000) + '\n' + 'い'.repeat(501)).ok, false);
+    assert.deepEqual(validatePhrasePool(' あい🍣 \nうえ').phrases, ['あい', 'うえ']);
+});

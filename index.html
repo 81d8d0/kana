@@ -1037,7 +1037,7 @@
             return shuffle(groupString.split(/\s+/)).join('');
         }
 
-        CpmTracker.configure({ getInputLength: () => inputEl.value.length, isReadOnly: () => inputEl.readOnly });
+        CpmTracker.configure({ getInputLength: () => Array.from(inputEl.value).length, isReadOnly: () => inputEl.readOnly });
         inputEl.addEventListener('input', checkInput);
 
         function onLayoutChange() {
@@ -1104,19 +1104,9 @@
             });
 
             saveEditBtn.addEventListener('click', () => {
-                const rawText = stripEmojis(editTextarea.value);
-                const newWords = rawText.split(/\r?\n/).map(w => w.trim()).filter(w => w.length > 0);
-                if (newWords.length === 0) { UiFeedback.alert('フレーズ集は空にできません。'); return; }
-                if (newWords.some(w => Array.from(w).length > 1500)) {
-                    UiFeedback.alert('1,500文字以内の文章を入力してください。', editTextarea);
-                    return;
-                }
-                const totalLength = newWords.reduce((sum, w) => sum + Array.from(w).length, 0);
-                if (totalLength > 1500) {
-                    UiFeedback.alert('合計1,500文字以内で入力してください。', editTextarea);
-                    return;
-                }
-                PracticeEngine.setPool(newWords); editTextarea.blur(); ModalManager.close(editModal);
+                const result = validatePhrasePool(editTextarea.value);
+                if (!result.ok) { UiFeedback.alert(result.message, editTextarea); return; }
+                PracticeEngine.setPool(result.phrases); editTextarea.blur(); ModalManager.close(editModal);
                 setTimeout(() => PracticeEngine.init(), 50);
             });
         }
@@ -1209,6 +1199,9 @@
     EditPoolPanel.init(); 
     PastePanel.init();
     AllKeysPanel.init();
+
+    // bfcache から復元された場合（戻るジェスチャー等）、別ページで変更したテーマ／フレーズ集を反映するため再読み込み
+    window.addEventListener('pageshow', (e) => { if (e.persisted) window.location.reload(); });
 
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') PracticeEngine.restoreFocusAndCaret(); });
     window.addEventListener('focus', () => PracticeEngine.restoreFocusAndCaret());

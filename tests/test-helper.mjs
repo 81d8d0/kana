@@ -62,11 +62,18 @@ export function createStaticServer(port = 8190) {
     });
 
     return new Promise((resolve) => {
+        // 測試在 launchHeadlessChrome 失敗時不會走到 server.close()（它在 try 之外），
+        // unref 讓還開著的 server 不會撐住行程，否則整個 node --test 會一直等下去
+        server.unref();
         server.listen(port, '127.0.0.1', () => {
             resolve({
                 server,
                 url: `http://127.0.0.1:${port}`,
-                close: () => new Promise(cb => server.close(cb))
+                close: () => new Promise(cb => {
+                    // Chrome 被強制結束後可能留下 keep-alive 連線，server.close() 會一直等它們
+                    server.closeAllConnections?.();
+                    server.close(() => cb());
+                })
             });
         });
     });
@@ -162,30 +169,64 @@ export async function launchHeadlessChrome(serverUrl, initialPath = '/index.html
         '--no-default-browser-check',
         `--user-data-dir=${tmpDir}`,
         `${serverUrl}${initialPath}`
-    ], { stdio: 'ignore' });
+    ], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        // 非 Windows 時開新的 process group，結束時連同 renderer 等子行程一起收掉
+        detached: process.platform !== 'win32'
+    });
+
+    let stderrTail = '';
+    chrome.stderr.on('data', (chunk) => { stderrTail = (stderrTail + chunk).slice(-2000); });
+    let exited = false;
+    chrome.on('exit', () => { exited = true; });
+
+    const killChrome = () => {
+        if (exited) return;
+        try {
+            if (process.platform !== 'win32') process.kill(-chrome.pid, 'SIGKILL');
+            else chrome.kill('SIGKILL');
+        } catch (e) {
+            try { chrome.kill('SIGKILL'); } catch (e2) {}
+        }
+    };
+
+    // 所有等待都要有上限：CI 上卡住時應該很快失敗並說明原因，而不是等到 job 逾時
+    const withTimeout = (promise, ms, what) => {
+        let timer;
+        return Promise.race([
+            promise,
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms: ${what}`)), ms);
+            })
+        ]).finally(() => clearTimeout(timer));
+    };
 
     let wsUrl = null;
-    for (let i = 0; i < 40; i++) {
+    const deadline = Date.now() + 20000;
+    while (!wsUrl && !exited && Date.now() < deadline) {
         await new Promise(r => setTimeout(r, 150));
         try {
-            const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+            const res = await withTimeout(fetch(`http://127.0.0.1:${debugPort}/json/list`), 2000, 'GET /json/list');
             const pages = await res.json();
             const page = pages.find(p => p.type === 'page');
-            if (page && page.webSocketDebuggerUrl) {
-                wsUrl = page.webSocketDebuggerUrl;
-                break;
-            }
+            if (page && page.webSocketDebuggerUrl) wsUrl = page.webSocketDebuggerUrl;
         } catch (e) {}
     }
 
     if (!wsUrl) {
-        chrome.kill();
-        throw new Error(`Failed to connect to Headless Chrome on port ${debugPort}`);
+        killChrome();
+        throw new Error(`Failed to connect to Headless Chrome on port ${debugPort}` +
+            (exited ? ' (Chrome exited early)' : '') + `\n${stderrTail}`);
     }
 
     const ws = new WebSocket(wsUrl);
     let msgId = 1;
     const callbacks = new Map();
+
+    const failAll = (reason) => {
+        for (const cb of callbacks.values()) cb({ error: { message: reason } });
+        callbacks.clear();
+    };
 
     ws.onmessage = (evt) => {
         const msg = JSON.parse(evt.data);
@@ -194,19 +235,29 @@ export async function launchHeadlessChrome(serverUrl, initialPath = '/index.html
             callbacks.delete(msg.id);
         }
     };
+    ws.onclose = () => failAll('CDP WebSocket closed');
+    chrome.on('exit', (code, signal) => failAll(`Chrome exited (code ${code}, signal ${signal})\n${stderrTail}`));
 
     const send = (method, params = {}) => {
-        return new Promise((resolve, reject) => {
-            const id = msgId++;
+        const id = msgId++;
+        return withTimeout(new Promise((resolve, reject) => {
             callbacks.set(id, (res) => {
                 if (res.error) reject(new Error(res.error.message || JSON.stringify(res.error)));
                 else resolve(res.result);
             });
             ws.send(JSON.stringify({ id, method, params }));
-        });
+        }), 15000, `CDP ${method}`).finally(() => callbacks.delete(id));
     };
 
-    await new Promise(r => ws.onopen = r);
+    try {
+        await withTimeout(new Promise((resolve, reject) => {
+            ws.onopen = resolve;
+            ws.onerror = () => reject(new Error('CDP WebSocket error'));
+        }), 10000, 'CDP WebSocket open');
+    } catch (e) {
+        killChrome();
+        throw e;
+    }
     await send('Runtime.enable');
     await send('Page.enable');
 
@@ -224,7 +275,7 @@ export async function launchHeadlessChrome(serverUrl, initialPath = '/index.html
 
     const close = async () => {
         try { ws.close(); } catch (e) {}
-        try { chrome.kill(); } catch (e) {}
+        killChrome();
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
     };
 

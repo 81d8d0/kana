@@ -8,7 +8,14 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 正常約 1 分鐘；測試本身都有逾時上限，卡住時會在幾分鐘內失敗
+    timeout-minutes: 10
+    env:
+      CHROME_PATH: /usr/bin/google-chrome
+      # 失敗的測試輸出成 ::error 註記，摘要頁直接看得到原因
+      NODE_OPTIONS: >-
+        --test-reporter=spec --test-reporter-destination=stdout
+        --test-reporter=./tests/gh-annotations.mjs --test-reporter-destination=stdout
     steps:
       - uses: actions/checkout@v5
 
@@ -20,7 +27,8 @@ jobs:
       - name: Show Chrome version
         run: google-chrome --version
 
-      - name: Run tests
-        run: npm test
-        env:
-          CHROME_PATH: /usr/bin/google-chrome
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: E2E tests (headless Chrome)
+        run: npm run test:e2e

@@ -1,0 +1,26 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # ubuntu-24.04 runner 已內建 google-chrome；印出版本方便排查 E2E 失敗
+      - name: Show Chrome version
+        run: google-chrome --version
+
+      - name: Run tests
+        run: npm test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome

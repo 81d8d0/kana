@@ -144,7 +144,9 @@
         const isProlongedMark = (ch) => ch === 'ー';
         const isProlongedInput = (ch) => ch === 'ー' || ch === '-' || ch === '－' || ch === 'ｰ';
 
-        const pendingMap = {
+        // 平假名的「途中狀態」對照：key 的字可由 value 中任一字經濁點／半濁點／小書き變換而來
+        // 片假名部分一律由平假名 +0x60 自動推導，不手寫，避免兩邊不一致或打錯（例：過去的 'デ':'て'）
+        const HIRAGANA_PENDING = {
             'ぁ':'あ', 'ぃ':'い', 'ぅ':'う', 'ぇ':'え', 'ぉ':'お',
             'が':'か', 'ぎ':'き', 'ぐ':'く', 'げ':'け', 'ご':'こ',
             'ざ':'さ', 'じ':'し', 'ず':'す', 'ぜ':'せ', 'ぞ':'そ',
@@ -156,18 +158,19 @@
             'ぼ':'ほ', 'ぽ':'ほぼ',
             'ゔ':'う',
             'ゃ':'や', 'ゅ':'ゆ', 'ょ':'よ', 'っ':'つ', 'ゎ':'わ',
-            'ァ':'ア', 'ィ':'イ', 'ゥ':'ウ', 'ェ':'エ', 'ォ':'オ',
-            'ガ':'カ', 'ギ':'キ', 'グ':'ク', 'ゲ':'ケ', 'ゴ':'コ',
-            'ザ':'サ', 'ジ':'シ', 'ズ':'ス', 'ゼ':'セ', 'ゾ':'ソ',
-            'ダ':'タ', 'ヂ':'チ', 'ヅ':'ツ', 'デ':'テ', 'ド':'ト',
-            'バ':'ハ', 'パ':'ハバ',
-            'ビ':'ヒ', 'ピ':'ヒビ',
-            'ブ':'フ', 'プ':'フブ',
-            'ベ':'ヘ', 'ペ':'ヘベ',
-            'ボ':'ホ', 'ポ':'ホボ',
-            'ャ':'ヤ', 'ュ':'ユ', 'ョ':'ヨ', 'ッ':'ツ', 'ヮ':'ワ',
-            'ヴ':'ウ', 'ヵ':'カ', 'ヶ':'ケ'
+            'ゕ':'か', 'ゖ':'け'
         };
+
+        const toKatakana = (str) => Array.from(str).map((ch) => {
+            const code = ch.charCodeAt(0);
+            return (code >= 0x3041 && code <= 0x3096) ? String.fromCharCode(code + 0x60) : ch;
+        }).join('');
+
+        const pendingMap = Object.freeze(Object.entries(HIRAGANA_PENDING).reduce((map, [key, value]) => {
+            map[key] = value;
+            map[toKatakana(key)] = toKatakana(value);
+            return map;
+        }, {}));
 
         function classify(targetChar, inputChar, prevTargetChar, prevInputChar) {
             const targetIsKata = isKatakana(targetChar);
@@ -204,7 +207,7 @@
             return 'error';
         }
 
-        return { classify };
+        return { classify, pendingMap, toKatakana };
     })();
 
     // 4. TypingChecker: Unified flick typing assessment & scoring engine

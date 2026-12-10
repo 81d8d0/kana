@@ -85,3 +85,63 @@ test('KanaMatcher: Mistakes and invalid inputs return error', () => {
     assert.equal(KanaMatcher.classify('ん', 'ま'), 'error');
     assert.equal(KanaMatcher.classify('つ', 'っ'), 'error');
 });
+
+// ---- pendingMap invariants（窮舉所有條目，而非挑幾個例子） ----
+const SMALL_HIRAGANA = 'ぁぃぅぇぉゃゅょっゎゕゖ';
+const SMALL_TO_LARGE = { 'ゕ': 'か', 'ゖ': 'け' }; // 其餘小字的大字 = code + 1
+const isHira = (ch) => /^[ぁ-ゖ]$/.test(ch);
+const isKata = (ch) => /^[ァ-ヶ]$/.test(ch);
+const toHiragana = (ch) => isKata(ch) ? String.fromCharCode(ch.charCodeAt(0) - 0x60) : ch;
+
+test('pendingMap invariant: every value char shares the key script', () => {
+    for (const [key, value] of Object.entries(KanaMatcher.pendingMap)) {
+        const sameScript = isHira(key) ? isHira : isKata;
+        for (const ch of value) assert.ok(sameScript(ch), `${key} → ${value}: '${ch}' is a different script`);
+    }
+});
+
+test('pendingMap invariant: katakana entries mirror hiragana entries exactly', () => {
+    const { pendingMap, toKatakana } = KanaMatcher;
+    for (const [key, value] of Object.entries(pendingMap)) {
+        if (!isHira(key)) continue;
+        assert.equal(pendingMap[toKatakana(key)], toKatakana(value), `mirror of ${key}`);
+    }
+    const hiraCount = Object.keys(pendingMap).filter(isHira).length;
+    assert.equal(Object.keys(pendingMap).length, hiraCount * 2, 'no katakana-only entries');
+});
+
+test('pendingMap invariant: values are the real intermediate forms of the key', () => {
+    for (const [key, value] of Object.entries(KanaMatcher.pendingMap)) {
+        const hKey = toHiragana(key);
+        const decomposed = Array.from(hKey.normalize('NFD'));
+        const expected = new Set();
+        if (decomposed.length > 1) {
+            // 濁音／半濁音：清音一定在內；半濁音另外允許從濁音切換（は→ば→ぱ）
+            expected.add(decomposed[0]);
+            if (decomposed[1] === '゚') expected.add((decomposed[0] + '゙').normalize('NFC'));
+        } else {
+            assert.ok(SMALL_HIRAGANA.includes(hKey), `${key} is neither voiced nor small kana`);
+            expected.add(SMALL_TO_LARGE[hKey] || String.fromCharCode(hKey.charCodeAt(0) + 1));
+        }
+        const actual = new Set(Array.from(value).map(toHiragana));
+        assert.deepEqual(actual, expected, `${key} → ${value}`);
+    }
+});
+
+test('pendingMap coverage: every voiced/small kana used in practice data has an entry', () => {
+    const corpus = [...globalThis.ALL_KEYS_GROUPS, ...globalThis.DEFAULT_POOL].join('');
+    for (const ch of new Set(Array.from(corpus))) {
+        if (!isHira(ch) && !isKata(ch)) continue;
+        const needsPending = ch.normalize('NFD').length > 1 || SMALL_HIRAGANA.includes(toHiragana(ch));
+        if (needsPending) assert.ok(KanaMatcher.pendingMap[ch], `missing pending entry for '${ch}'`);
+    }
+});
+
+test('classify agrees with pendingMap for every entry (incl. hiragana typed toward katakana)', () => {
+    for (const [key, value] of Object.entries(KanaMatcher.pendingMap)) {
+        for (const ch of value) {
+            assert.equal(KanaMatcher.classify(key, ch), 'pending', `${key} ← ${ch}`);
+            if (isKata(key)) assert.equal(KanaMatcher.classify(key, toHiragana(ch)), 'pending', `${key} ← ${toHiragana(ch)}`);
+        }
+    }
+});

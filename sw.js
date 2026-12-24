@@ -1,4 +1,4 @@
-const CACHE_VERSION = '26.12.10';
+const CACHE_VERSION = '26.12.24';
 const CACHE_NAME = `kana-${CACHE_VERSION}`;
 const FONT_CACHE_NAME = `kana-fonts-${CACHE_VERSION}`;
 const CORE_ASSETS = [
@@ -54,7 +54,8 @@ self.addEventListener('fetch', (event) => {
                 cache.match(event.request).then((cachedResponse) => {
                     if (cachedResponse) return cachedResponse;
                     return fetch(event.request).then((response) => {
-                        cache.put(event.request, response.clone());
+                        // エラー応答や中身を確認できない不透明応答は保存しない
+                        if (response.ok) cache.put(event.request, response.clone());
                         return response;
                     }).catch(() => cachedResponse);
                 })
@@ -63,9 +64,11 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    if (event.request.headers.get('accept')?.includes('text/html')) {
+    // HTML と kana-core.js は必ず同じ版で動くよう、どちらもネットワーク優先（HTTP キャッシュも再検証）
+    const isCoreScript = url.origin === self.location.origin && url.pathname.endsWith('/kana-core.js');
+    if (isCoreScript || event.request.headers.get('accept')?.includes('text/html')) {
         event.respondWith(
-            fetch(event.request)
+            fetch(event.request, { cache: 'no-cache' })
                 .then((response) => {
                     // 正常な応答のみキャッシュ（404/500 で既存の離線ページを上書きしない）
                     if (response && response.ok) {

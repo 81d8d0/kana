@@ -12,7 +12,7 @@
     <link rel="apple-touch-icon" href="icon.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap" rel="stylesheet" crossorigin="anonymous">
     <link rel="prefetch" href="./">
 
     <title>かな入力練習 - LINE Mode</title>
@@ -558,7 +558,7 @@
             btn.className = 'quick-reply-btn';
             btn.textContent = opt.label;
             btn.onclick = () => {
-                row.remove();
+                if (!opt.keepRow) row.remove();
                 opt.onClick();
             };
             actionsWrap.appendChild(btn);
@@ -591,6 +591,8 @@
         let isCompleting = false;
         let imeCompletionFallbackTimer = null;
         let isComposing = false;
+        let compositionStart = 0;
+        let sessionId = 0; // 練習開始ごとに増やし、前の練習の遅延処理を無効にする
         let lastScrolledLength = -1;
         let lastRenderedLength = 0;
 
@@ -606,7 +608,10 @@
         const progressEl = document.getElementById('progress');
         const appContainer = document.getElementById('app-container');
 
-        inputEl.addEventListener('compositionstart', () => { isComposing = true; });
+        inputEl.addEventListener('compositionstart', () => {
+            isComposing = true;
+            compositionStart = Array.from(inputEl.value.slice(0, inputEl.selectionStart ?? inputEl.value.length)).length;
+        });
         inputEl.addEventListener('compositionupdate', checkInput);
         inputEl.addEventListener('compositionend', () => { 
             isComposing = false; 
@@ -654,6 +659,7 @@
         }
 
         function init(customText = null) {
+            sessionId++;
             chatArea.innerHTML = '';
             CpmTracker.reset();
             turnQueue = [];
@@ -675,6 +681,7 @@
 
         function replay() {
             if (turnQueue.length === 0) return;
+            sessionId++;
             chatArea.innerHTML = '';
             CpmTracker.reset();
             turnIndex = 0;
@@ -685,6 +692,7 @@
         }
 
         function initMultiTurn(fullText) {
+            sessionId++;
             const EXCERPT_LEN = 200;
             const chars = Array.from(fullText);
             let excerpt = fullText;
@@ -856,14 +864,15 @@
             }
 
             if (checkResult.isComplete && isComposing) {
-                if (!imeCompletionFallbackTimer) {
-                    imeCompletionFallbackTimer = setTimeout(() => {
-                        imeCompletionFallbackTimer = null;
-                        if (isCompleting) return;
-                        isComposing = false;
-                        checkInput();
-                    }, 500);
-                }
+                // 入力が続く間は待ち直す。漢字への変換待ちなら確定（compositionend）まで完了させない
+                if (imeCompletionFallbackTimer) { clearTimeout(imeCompletionFallbackTimer); imeCompletionFallbackTimer = null; }
+                if (TypingChecker.isAwaitingConversion(currentArticleChars, inputChars, compositionStart)) return;
+                imeCompletionFallbackTimer = setTimeout(() => {
+                    imeCompletionFallbackTimer = null;
+                    if (isCompleting) return;
+                    isComposing = false;
+                    checkInput();
+                }, 500);
                 return;
             }
 
@@ -880,7 +889,9 @@
                     const finishedTurnChars = inputChars.length;
                     turnIndex++;
                     
+                    const session = sessionId;
                     setTimeout(() => {
+                        if (session !== sessionId) return; // 切り替え中に別の練習が始まった
                         // 入力欄がクリアされる直前に加算（二重計上を避ける）
                         completedTurnChars += finishedTurnChars;
                         beginTurn(turnQueue[turnIndex]);
@@ -949,18 +960,21 @@
         }
 
         function saveHistoryRecord() {
-            HistoryStore.save('💬 ' + CpmTracker.getDisplayText());
+            return HistoryStore.save('💬 ' + CpmTracker.getDisplayText());
         }
 
         function handleCompletion(errorCount, totalCount) {
+            const session = sessionId;
             setTimeout(() => {
+                if (session !== sessionId) return;
                 inputEl.disabled = true;
                 CpmTracker.stop();
 
                 appendSystemBubble('練習完了！お疲れ様でした。');
 
                 setTimeout(() => {
-                    const acc = totalCount === 0 ? "100" : Math.max(0, ((totalCount - errorCount) / totalCount) * 100).toFixed(0);
+                    if (session !== sessionId) return;
+                    const acc = calcAccuracy(totalCount, errorCount);
                     const resultText = errorCount === 0
                         ? '入力履歴を保存しますか？'
                         : `ミス数：${errorCount} / 正解率：${acc}%\n入力履歴を保存しますか？`;
@@ -970,8 +984,8 @@
                         {
                             label: '保存', onClick: () => {
                                 appendUserBubble('保存');
-                                saveHistoryRecord();
-                                appendSystemBubble('入力履歴を保存しました！');
+                                const saved = saveHistoryRecord();
+                                appendSystemBubble(saved ? '入力履歴を保存しました！' : '保存できませんでした。');
                                 showNextStepActions();
                             }
                         },
@@ -991,7 +1005,7 @@
                     { label: 'もう一度', onClick: () => PracticeEngine.replay() },
                     { label: 'シャッフル', onClick: () => PracticeEngine.init() },
                     {
-                        label: '📊', onClick: () => {
+                        label: '📊', keepRow: true, onClick: () => {
                             renderHistory();
                             ModalManager.open(document.getElementById('history-modal'));
                         }
@@ -1008,7 +1022,7 @@
             initMultiTurn,
             replay,
             getPool: () => activePool,
-            setPool: (p) => { activePool = p; SafeStorage.set('kana_practice_custom_pool', JSON.stringify(p)); },
+            setPool: (p) => { activePool = p; return SafeStorage.set('kana_practice_custom_pool', JSON.stringify(p)); },
             resetPool: () => { activePool = DEFAULT_POOL.slice(); SafeStorage.remove('kana_practice_custom_pool'); },
             getGroupKey: (idx) => shuffle(ALL_KEYS_GROUPS[idx].split(/\s+/)).join('')
         };
@@ -1081,7 +1095,7 @@
         };
         document.getElementById('save-paste-btn').onclick = () => {
             const raw = pasteTextarea.value;
-            const val = stripEmojis(raw.replace(/[\s\r\n]+/g, ''));
+            const val = sanitizePracticeText(raw.replace(/[\s\r\n]+/g, ''));
             if (val.length === 0) {
                 UiFeedback.alert('テキストが入力されていません。');
                 return;
@@ -1104,9 +1118,9 @@
         };
         document.getElementById('cancel-edit-btn').onclick = () => ModalManager.close(editModal);
         document.getElementById('reset-edit-btn').onclick = () => {
-            PracticeEngine.resetPool();
-            document.getElementById('edit-textarea').value = PracticeEngine.getPool().join('\n');
-            UiFeedback.alert('リセットしました。');
+            // 編集欄だけを初期値に戻す。保存するまで元のフレーズ集は消さない
+            editTextarea.value = DEFAULT_POOL.join('\n');
+            UiFeedback.alert('初期値に戻しました。保存すると反映されます。');
         };
         document.getElementById('save-edit-btn').onclick = () => {
             const result = validatePhrasePool(document.getElementById('edit-textarea').value);
@@ -1114,7 +1128,9 @@
                 UiFeedback.alert(result.message);
                 return;
             }
-            PracticeEngine.setPool(result.phrases);
+            const isDefault = result.phrases.join('\n') === DEFAULT_POOL.join('\n');
+            if (isDefault) PracticeEngine.resetPool();
+            else if (!PracticeEngine.setPool(result.phrases)) UiFeedback.alert('保存できませんでした。');
             ModalManager.close(editModal);
             PracticeEngine.init();
         };

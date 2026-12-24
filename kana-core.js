@@ -50,7 +50,11 @@
                 const s = this.get(key);
                 if (s) {
                     const parsed = JSON.parse(s);
-                    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                    if (Array.isArray(parsed)) {
+                        // 旧バージョンで保存された未正規化のフレーズもここで揃える
+                        const phrases = parsed.filter(p => typeof p === 'string').map(sanitizePracticeText).filter(p => p.length > 0);
+                        if (phrases.length > 0) return phrases;
+                    }
                 }
             } catch (err) {}
             const defaultPool = fallback || (typeof DEFAULT_POOL !== 'undefined' ? DEFAULT_POOL : []);
@@ -103,12 +107,25 @@
         return String(str || '').replace(EMOJI_REGEX, '');
     }
 
+    // 練習文の前処理：分解形の濁点（か＋U+3099）を合成し、絵文字と見えない文字を除く
+    const INVISIBLE_REGEX = /[\u00AD\u200B-\u200F\u2060\uFEFF]/g;
+    function sanitizePracticeText(str) {
+        return stripEmojis(str).replace(INVISIBLE_REGEX, '').normalize('NFC');
+    }
+
+    // 正解率（%）。ミスがあるときは四捨五入で 100 にならないよう 99 を上限とする
+    function calcAccuracy(totalCount, errorCount) {
+        if (totalCount === 0) return 100;
+        const acc = Math.max(0, Math.round(((totalCount - errorCount) / totalCount) * 100));
+        return errorCount > 0 ? Math.min(99, acc) : acc;
+    }
+
     const MAX_PRACTICE_CHARS = 1500;
 
     // フレーズ集の検証（index.html / line.html 共用）
     // 戻り値: { ok: true, phrases } または { ok: false, message }
     function validatePhrasePool(rawText) {
-        const phrases = stripEmojis(rawText).split(/\r?\n/).map(w => w.trim()).filter(w => w.length > 0);
+        const phrases = sanitizePracticeText(rawText).split(/\r?\n/).map(w => w.trim()).filter(w => w.length > 0);
         if (phrases.length === 0) return { ok: false, message: 'フレーズ集は空にできません。' };
         const lengths = phrases.map(w => Array.from(w).length);
         if (lengths.some(n => n > MAX_PRACTICE_CHARS)) {
@@ -141,8 +158,10 @@
     const KanaMatcher = (() => {
         const isKatakana = (ch) => /[\u30A0-\u30FF]/.test(ch);
         const isHiragana = (ch) => /[\u3040-\u309F]/.test(ch);
-        const isProlongedMark = (ch) => ch === 'ー';
-        const isProlongedInput = (ch) => ch === 'ー' || ch === '-' || ch === '－' || ch === 'ｰ';
+        // 貼り付けた文章では長音がハイフン類で書かれていることもあるため、目標側も同じ集合で扱う
+        const isProlonged = (ch) => ch === 'ー' || ch === '-' || ch === '－' || ch === 'ｰ';
+        // 波ダッシュ U+301C と全角チルダ U+FF5E は IME によって出力が異なる
+        const isWaveDash = (ch) => ch === '〜' || ch === '～';
 
         // 平假名的「途中狀態」對照：key 的字可由 value 中任一字經濁點／半濁點／小書き變換而來
         // 片假名部分一律由平假名 +0x60 自動推導，不手寫，避免兩邊不一致或打錯（例：過去的 'デ':'て'）
@@ -174,8 +193,8 @@
 
         function classify(targetChar, inputChar, prevTargetChar, prevInputChar) {
             const targetIsKata = isKatakana(targetChar);
-            if (targetChar === inputChar || (isProlongedMark(targetChar) && isProlongedInput(inputChar))) {
-                if (isProlongedMark(targetChar) && prevTargetChar && isKatakana(prevTargetChar)) {
+            if (targetChar === inputChar || (isProlonged(targetChar) && isProlonged(inputChar)) || (isWaveDash(targetChar) && isWaveDash(inputChar))) {
+                if (isProlonged(targetChar) && prevTargetChar && isKatakana(prevTargetChar)) {
                     return prevInputChar && isHiragana(prevInputChar) ? 'correct-kata' : 'correct';
                 }
                 return 'correct';
@@ -256,6 +275,19 @@
 
         static isTestableKana(ch) {
             return isTestableKana(ch);
+        }
+
+        // 変換中の範囲に「漢字・英数字の位置へ読みが入ったまま」の文字があるか。
+        // 読みは漢字より長いので、文字数だけで完了と判定すると変換前に終わってしまう。
+        static isAwaitingConversion(targetChars, inputChars, compositionStart = 0) {
+            const end = Math.min(targetChars.length, inputChars.length);
+            for (let i = Math.max(0, compositionStart); i < end; i++) {
+                const target = targetChars[i];
+                if (isTestableKana(target) || !/[\p{L}\p{N}]/u.test(target)) continue;
+                if (inputChars[i].normalize('NFKC') === target.normalize('NFKC')) continue;
+                if (/[\u3040-\u30FFa-zA-Zａ-ｚＡ-Ｚ]/.test(inputChars[i])) return true;
+            }
+            return false;
         }
 
         static evaluate({
@@ -391,6 +423,8 @@
         let displayEl = null;
         const IDLE_THRESHOLD_MS = 3000;
         const TICK_INTERVAL_MS = 500;
+        // これより短い計測は数値として意味がない（1 文字だけの文章など）
+        const MIN_MEASURABLE_MS = 100;
         let totalActiveTimeMs = 0;
         let lastTickTime = 0;
         let lastKeystrokeTime = 0;
@@ -440,18 +474,31 @@
             }
         }
 
-        function stop() {
+        function clearTimer() {
             if (intervalId) {
                 clearInterval(intervalId);
                 intervalId = null;
             }
         }
 
+        // 計測を終了し、最後の入力時点までの時間で最終値を確定する
+        function stop() {
+            if (!intervalId) return;
+            clearTimer();
+            totalActiveTimeMs = Math.max(0, totalActiveTimeMs + (lastKeystrokeTime - lastTickTime));
+            lastTickTime = lastKeystrokeTime;
+            const el = getEl();
+            if (!el) return;
+            el.textContent = totalActiveTimeMs >= MIN_MEASURABLE_MS
+                ? Math.floor(getInputLength() / (totalActiveTimeMs / 60000)) + ' 文字数/分'
+                : '— 文字数/分';
+        }
+
         function reset() {
             totalActiveTimeMs = 0;
             lastTickTime = 0;
             lastKeystrokeTime = 0;
-            stop();
+            clearTimer();
             const el = getEl();
             if (el) {
                 el.textContent = ' 文字数/分';
@@ -516,8 +563,7 @@
 
         function persist(records) {
             try {
-                SafeStorage.set(STORAGE_KEY, JSON.stringify(records));
-                return true;
+                return SafeStorage.set(STORAGE_KEY, JSON.stringify(records));
             } catch (err) {
                 return false;
             }
@@ -529,7 +575,7 @@
             const pad = (n) => String(n).padStart(2, '0');
             const dateStr = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
             records.unshift({ date: dateStr, cpm: cpmText });
-            persist(records.slice(0, MAX_RECORDS));
+            return persist(records.slice(0, MAX_RECORDS));
         }
 
         function clear() {
@@ -547,8 +593,14 @@
             if (validImported.length === 0) throw new Error('Format Invalid');
             const merged = [...validImported, ...load()];
             const unique = Array.from(new Set(merged.map(r => JSON.stringify(r)))).map(s => JSON.parse(s));
-            unique.sort((a, b) => new Date(b.date) - new Date(a.date));
-            persist(unique.slice(0, MAX_RECORDS));
+            // 解析できない日付は末尾へ（NaN のまま比較すると全体の並びが崩れる）
+            const timeOf = (r) => { const t = Date.parse(r.date); return Number.isNaN(t) ? -Infinity : t; };
+            unique.sort((a, b) => { const ta = timeOf(a), tb = timeOf(b); return ta === tb ? 0 : (tb > ta ? 1 : -1); });
+            if (!persist(unique.slice(0, MAX_RECORDS))) {
+                const err = new Error('Storage Failed');
+                err.code = 'STORAGE_FAILED';
+                throw err;
+            }
             return unique.slice(0, MAX_RECORDS);
         }
 
@@ -570,6 +622,7 @@
     const ModalManager = (() => {
         const openModals = [];
         const closeCallbacks = new WeakMap();
+        const pendingCloses = new WeakMap(); // 閉じるアニメーションの後始末を取り消す関数
         let onAllClosedCallback = null;
         let isInitialized = false;
 
@@ -613,6 +666,8 @@
 
             // Global Escape key & Focus Trap support
             window.addEventListener('keydown', (e) => {
+                // IME 変換中のキー（Esc = 変換取り消し等）は IME に任せる。Safari は isComposing が false でも keyCode 229
+                if (e.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Escape' && openModals.length > 0) {
                     e.preventDefault();
                     closeTop();
@@ -657,6 +712,8 @@
             init();
             setupBackdropListeners(modal);
 
+            cancelPendingClose(modal);
+
             modal.setAttribute('role', 'dialog');
             modal.setAttribute('aria-modal', 'true');
 
@@ -672,6 +729,7 @@
             modal.style.display = display;
 
             requestAnimationFrame(() => {
+                if (!openModals.includes(modal)) return;
                 modal.classList.add('is-open');
                 const focusables = getFocusableElements(modal);
                 if (focusables.length > 0 && !modal.contains(document.activeElement)) {
@@ -681,6 +739,11 @@
             });
 
             if (onOpen) onOpen();
+        }
+
+        function cancelPendingClose(modal) {
+            const cancel = pendingCloses.get(modal);
+            if (cancel) cancel();
         }
 
         function close(modal, { immediate = false } = {}) {
@@ -699,10 +762,9 @@
             const wasOpen = modal.classList.contains('is-open');
             modal.classList.remove('is-open');
 
-            let finalized = false;
+            cancelPendingClose(modal);
             const finalize = () => {
-                if (finalized) return;
-                finalized = true;
+                cancelPendingClose(modal);
                 modal.classList.remove('is-closing');
                 modal.style.display = 'none';
             };
@@ -711,8 +773,14 @@
                 finalize();
             } else {
                 modal.classList.add('is-closing');
-                modal.addEventListener('transitionend', finalize, { once: true });
-                setTimeout(finalize, 180);
+                const onTransitionEnd = (e) => { if (e.target === modal) finalize(); };
+                modal.addEventListener('transitionend', onTransitionEnd);
+                const timer = setTimeout(finalize, 180);
+                pendingCloses.set(modal, () => {
+                    clearTimeout(timer);
+                    modal.removeEventListener('transitionend', onTransitionEnd);
+                    pendingCloses.delete(modal);
+                });
             }
 
             // If all modals closed, trigger focus restoration
@@ -774,7 +842,7 @@
             alertTimeout = setTimeout(() => {
                 customAlert.classList.remove('is-open');
                 customAlert.classList.add('is-closing');
-                setTimeout(() => {
+                alertTimeout = setTimeout(() => {
                     customAlert.style.display = 'none';
                     customAlert.classList.remove('is-closing');
                 }, 160);
@@ -969,7 +1037,7 @@
                             render(list);
                             UiFeedback.alert('入力履歴をインポートしました。');
                         } catch (err) {
-                            UiFeedback.alert('対応していないファイル形式です。');
+                            UiFeedback.alert(err && err.code === 'STORAGE_FAILED' ? '保存できませんでした。' : '対応していないファイル形式です。');
                         }
                         importFile.value = '';
                     };
@@ -998,6 +1066,8 @@
     global.ModalManager = ModalManager;
     global.UiFeedback = UiFeedback;
     global.stripEmojis = stripEmojis;
+    global.sanitizePracticeText = sanitizePracticeText;
+    global.calcAccuracy = calcAccuracy;
     global.validatePhrasePool = validatePhrasePool;
     global.MAX_PRACTICE_CHARS = MAX_PRACTICE_CHARS;
     global.EMOJI_REGEX = EMOJI_REGEX;
@@ -1015,6 +1085,8 @@
             isTestableKana,
             afterNextPaint,
             stripEmojis,
+            sanitizePracticeText,
+            calcAccuracy,
             validatePhrasePool,
             MAX_PRACTICE_CHARS,
             EMOJI_REGEX,

@@ -1,4 +1,4 @@
-const CACHE_VERSION = '26.12.24';
+const CACHE_VERSION = '26.12.25';
 const CACHE_NAME = `kana-${CACHE_VERSION}`;
 const FONT_CACHE_NAME = `kana-fonts-${CACHE_VERSION}`;
 const CORE_ASSETS = [

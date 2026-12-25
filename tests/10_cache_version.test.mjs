@@ -71,3 +71,13 @@ test('sw.js: CORE_ASSETS を変更したら CACHE_VERSION を上げている', (
         `CACHE_VERSION が ${record.cacheVersion} → ${version} と下がっている。`);
     assert.fail(`CACHE_VERSION は ${version} に上がったが、記録がまだ古い。` + updateHint);
 });
+
+// kana-core.js をキャッシュ優先で返す古い sw.js（26.12.10 以前）が残る端末でも、
+// 更新後の初回から HTML と同じ版の kana-core.js を読ませるための番号
+test('HTML の kana-core.js?v= が CACHE_VERSION と一致する', () => {
+    const { version } = readSw();
+    for (const page of ['index.html', 'line.html']) {
+        const html = fs.readFileSync(path.join(ROOT_DIR, page), 'utf8');
+        assert.equal(html.match(/<script src="kana-core\.js\?v=([^"]+)">/)?.[1], version, page);
+    }
+});

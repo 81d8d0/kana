@@ -66,14 +66,14 @@ test('E2E: Modal UX Enhancements (Backdrop, Escape, Focus, Stack, Promise Confir
 
         // Open Confirm dialog (stack depth 2)
         await client.evaluate(`document.getElementById('clear-history-btn').click()`);
-        const confirmOpen = await client.evaluate(`getComputedStyle(document.getElementById('custom-confirm-modal')).display`);
+        const confirmOpen = await client.evaluate(`getComputedStyle(document.getElementById('confirm-modal')).display`);
         assert.notEqual(confirmOpen, 'none', 'Confirm modal should be open on top of history modal');
 
         // First Escape: closes confirm modal only
         await client.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await new Promise(r => setTimeout(r, 220));
 
-        const confirmClosed = await client.evaluate(`getComputedStyle(document.getElementById('custom-confirm-modal')).display`);
+        const confirmClosed = await client.evaluate(`getComputedStyle(document.getElementById('confirm-modal')).display`);
         const historyStillOpen = await client.evaluate(`getComputedStyle(document.getElementById('history-modal')).display`);
         assert.equal(confirmClosed, 'none', 'First Escape should close topmost Confirm modal');
         assert.notEqual(historyStillOpen, 'none', 'History modal should remain open after top modal closes');

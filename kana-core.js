@@ -245,10 +245,6 @@
             this.totalTestableCount = this.targetChars.filter(isTestableKana).length;
         }
 
-        setMode(mode) {
-            this.mode = mode;
-        }
-
         check(input = '', options = {}) {
             const isComposing = !!options.isComposing;
             const inputChars = typeof input === 'string' ? Array.from(input) : (Array.isArray(input) ? input : []);
@@ -312,7 +308,6 @@
             let hasError = false;
             let allCorrect = true;
             let hasPendingAtEnd = false;
-            const currentPassErrorIndices = [];
 
             for (let i = 0; i < totalTarget; i++) {
                 if (i >= totalInput) {
@@ -352,7 +347,6 @@
                         if (!isComposing && lastStatusArray[i] !== 'error') {
                             nextCumulativeMistakes++;
                         }
-                        currentPassErrorIndices.push(i);
                     }
                     hasError = true;
                 }
@@ -412,13 +406,66 @@
                 cumulativeMistakes: nextCumulativeMistakes,
                 lastStatusArray: nextStatusArray,
                 lastInputLength: nextInputLength,
-                totalTestableCount,
-                currentPassErrorIndices
+                totalTestableCount
             };
         }
     }
 
-    // 4. CpmTracker: Characters-Per-Minute calculator & timer
+    // 5. ImeInput: 入力欄の変換状態の追跡と、変換を考慮した完了判定
+    const ImeInput = (() => {
+        // フリック入力では最後まで確定しない人もいるため、この時間入力が止まれば完了とみなす
+        const SETTLE_DELAY_MS = 500;
+
+        // onInput は入力・変換のたび、および変換中のまま入力が止まったときに呼ばれる
+        function bind(inputEl, onInput) {
+            let composing = false;
+            let compositionStart = 0;
+            let settleTimer = null;
+
+            function clearSettleTimer() {
+                clearTimeout(settleTimer);
+                settleTimer = null;
+            }
+
+            inputEl.addEventListener('compositionstart', () => {
+                composing = true;
+                compositionStart = Array.from(inputEl.value.slice(0, inputEl.selectionStart ?? inputEl.value.length)).length;
+            });
+            inputEl.addEventListener('compositionupdate', () => onInput());
+            inputEl.addEventListener('compositionend', () => {
+                composing = false;
+                onInput();
+            });
+            inputEl.addEventListener('input', () => onInput());
+
+            // 判定結果 isComplete を受け取り、本当に完了してよいときだけ true を返す
+            function confirmComplete(isComplete, targetChars, inputChars) {
+                // 入力が続く間は待ち直す
+                clearSettleTimer();
+                if (!isComplete) return false;
+                if (!composing) return true;
+                // 漢字への変換待ちなら確定（compositionend）まで完了させない
+                if (TypingChecker.isAwaitingConversion(targetChars, inputChars, compositionStart)) return false;
+                settleTimer = setTimeout(() => {
+                    settleTimer = null;
+                    composing = false;
+                    onInput();
+                }, SETTLE_DELAY_MS);
+                return false;
+            }
+
+            function reset() {
+                composing = false;
+                clearSettleTimer();
+            }
+
+            return { isComposing: () => composing, confirmComplete, reset };
+        }
+
+        return { bind };
+    })();
+
+    // 6. CpmTracker: Characters-Per-Minute calculator & timer
     const CpmTracker = (() => {
         let displayEl = null;
         const IDLE_THRESHOLD_MS = 3000;
@@ -520,7 +567,7 @@
         };
     })();
 
-    // 5. Practice data pools
+    // 7. Practice data pools
     const DEFAULT_POOL = [
         "わたしはきのうふるいパソコンでふゆのさくらをさつえいした",
         "ひこうきにのってみしらぬまちへむかいポストにれんらくする",
@@ -547,7 +594,40 @@
         "アー イー ウー エー オー カー キー クー ケー コー サー シー スー セー ソー ター チー ツー テー トー キャー キュー キョー シャー シュー ショー チャー チュー チョー ジャー ジュー ジョー"
     ];
 
-    // 6. HistoryStore: typing session records manager
+    // 全キー練習の文：指定した組の文字を並べ替えてつなげる
+    function buildKeySetText(groupIndex) {
+        return shuffle(ALL_KEYS_GROUPS[groupIndex].split(/\s+/)).join('');
+    }
+
+    // 8. PhrasePool: 出題に使うフレーズ集（両ページ共通の保存先）
+    const PhrasePool = (() => {
+        const STORAGE_KEY = 'kana_practice_custom_pool';
+        let phrases = null;
+
+        function get() {
+            if (!phrases) phrases = SafeStorage.loadPool(STORAGE_KEY, DEFAULT_POOL);
+            return phrases;
+        }
+
+        // 保存できなかった場合は false を返す（その場の練習には反映される）
+        function set(newPhrases) {
+            phrases = newPhrases;
+            if (newPhrases.join('\n') === DEFAULT_POOL.join('\n')) {
+                SafeStorage.remove(STORAGE_KEY); // 初期値のままなら保存しない
+                return true;
+            }
+            return SafeStorage.set(STORAGE_KEY, JSON.stringify(newPhrases));
+        }
+
+        // 1 回の練習に出すフレーズを選ぶ
+        function pick(count = 6) {
+            return shuffle(get()).slice(0, count);
+        }
+
+        return { get, set, pick };
+    })();
+
+    // 9. HistoryStore: typing session records manager
     const HistoryStore = (() => {
         const STORAGE_KEY = 'kana_practice_records';
         const MAX_RECORDS = 200;
@@ -618,7 +698,7 @@
         return { load, save, clear, isValidRecord, importFromJson, exportToDataUri, getExportFileName, STORAGE_KEY, MAX_RECORDS };
     })();
 
-    // 7. ModalManager: unified modal dialog stack with animations, Esc key, backdrop & scroll lock
+    // 10. ModalManager: unified modal dialog stack with animations, Esc key, backdrop & scroll lock
     const ModalManager = (() => {
         const openModals = [];
         const closeCallbacks = new WeakMap();
@@ -807,7 +887,7 @@
             onAllClosedCallback = fn;
         }
 
-        return { init, open, close, closeTop, isAnyOpen, bindClose, setAllClosedCallback };
+        return { init, open, close, isAnyOpen, bindClose, setAllClosedCallback };
     })();
 
     if (typeof document !== 'undefined') {
@@ -818,7 +898,7 @@
         }
     }
 
-    // 8. UiFeedback: unified toast alert & modal confirmation dialog
+    // 11. UiFeedback: unified toast alert & modal confirmation dialog
     const UiFeedback = (() => {
         let alertTimeout = null;
 
@@ -856,10 +936,10 @@
                     return;
                 }
 
-                const modal = document.getElementById('custom-confirm-modal') || document.getElementById('confirm-modal');
-                const textEl = document.getElementById('custom-confirm-message') || document.getElementById('confirm-modal-text');
-                const okBtn = document.getElementById('custom-confirm-ok-btn') || document.getElementById('confirm-modal-ok-btn');
-                const cancelBtn = document.getElementById('custom-confirm-cancel-btn') || document.getElementById('confirm-modal-cancel-btn');
+                const modal = document.getElementById('confirm-modal');
+                const textEl = document.getElementById('confirm-modal-text');
+                const okBtn = document.getElementById('confirm-modal-ok-btn');
+                const cancelBtn = document.getElementById('confirm-modal-cancel-btn');
 
                 if (!modal || !textEl || !okBtn || !cancelBtn) {
                     resolve(false);
@@ -888,24 +968,17 @@
                 cancelBtn.addEventListener('click', onCancel);
 
                 ModalManager.open(modal, {
-                    display: modal.id === 'custom-confirm-modal' ? 'block' : 'flex',
+                    // 標準モードの確認ダイアログは全画面の .modal ではなく、単独の小さな箱
+                    display: modal.classList.contains('modal') ? 'flex' : 'block',
                     onClose: () => cleanup(false)
                 });
             });
         }
 
-        return {
-            alert,
-            confirm,
-            get confirmModal() {
-                return typeof document !== 'undefined'
-                    ? (document.getElementById('custom-confirm-modal') || document.getElementById('confirm-modal'))
-                    : null;
-            }
-        };
+        return { alert, confirm };
     })();
 
-    // 9. ThemeManager: unified dark mode sync across pages
+    // 12. ThemeManager: unified dark mode sync across pages
     const ThemeManager = (() => {
         const STORAGE_KEY = 'kana_practice_theme';
         const LINE_STORAGE_KEY = 'kana_line_theme';
@@ -946,10 +1019,10 @@
             }
         }
 
-        return { init, toggle, isDark, apply, getSavedTheme, STORAGE_KEY, LINE_STORAGE_KEY };
+        return { init, toggle, isDark, apply };
     })();
 
-    // 10. HistoryUI: unified history modal rendering, export, import, and clearing
+    // 13. HistoryUI: unified history modal rendering, export, import, and clearing
     const HistoryUI = (() => {
         function render(listEl) {
             if (typeof document === 'undefined') return;
@@ -1049,6 +1122,94 @@
         return { render, downloadExport, bind };
     })();
 
+    // 14. PracticeDialogs: 貼り付け・フレーズ集・全キーのダイアログ（両ページ共通）
+    // どれも閉じてから、選ばれた内容で onStart を呼ぶ
+    const PracticeDialogs = (() => {
+        const byId = (id) => document.getElementById(id);
+        const KEY_SET_BUTTON_IDS = ['all-keys-hiragana-btn', 'all-keys-katakana-btn', 'all-keys-youon-btn', 'all-keys-gairai-btn'];
+
+        // alertNearTextarea: 通知を編集欄の高さに出す。false なら画面の既定位置
+        function bindPaste({ openBtn, onStart, alertNearTextarea = false }) {
+            const STORAGE_KEY = 'kana_practice_last_paste';
+            const modal = byId('paste-modal');
+            const textarea = byId('paste-textarea');
+            const alertAnchor = alertNearTextarea ? textarea : undefined;
+
+            openBtn.addEventListener('click', () => {
+                textarea.value = SafeStorage.get(STORAGE_KEY, '');
+                ModalManager.open(modal, { onOpen: () => textarea.focus() });
+            });
+            ModalManager.bindClose(byId('cancel-paste-btn'), modal);
+
+            byId('clear-paste-btn').addEventListener('click', () => {
+                textarea.value = '';
+                SafeStorage.remove(STORAGE_KEY);
+                UiFeedback.alert('クリアしました。', alertAnchor);
+            });
+
+            byId('save-paste-btn').addEventListener('click', () => {
+                const text = sanitizePracticeText(textarea.value.replace(/\s+/g, ''));
+                if (text.length === 0) {
+                    UiFeedback.alert('テキストが入力されていません。');
+                    return;
+                }
+                if (Array.from(text).length > MAX_PRACTICE_CHARS) {
+                    UiFeedback.alert('1,500文字以内の文章を入力してください。', alertAnchor);
+                    return;
+                }
+                // 始められる内容だけを覚える（前回の貼り付けを使えない文で上書きしない）
+                SafeStorage.set(STORAGE_KEY, textarea.value);
+                textarea.blur();
+                ModalManager.close(modal);
+                onStart(text);
+            });
+        }
+
+        function bindPhrases({ openBtn, onStart, alertNearTextarea = false }) {
+            const modal = byId('edit-modal');
+            const textarea = byId('edit-textarea');
+            const alertAnchor = alertNearTextarea ? textarea : undefined;
+
+            openBtn.addEventListener('click', () => {
+                textarea.value = PhrasePool.get().join('\n');
+                ModalManager.open(modal, { onOpen: () => textarea.focus() });
+            });
+            ModalManager.bindClose(byId('cancel-edit-btn'), modal);
+
+            byId('reset-edit-btn').addEventListener('click', () => {
+                // 編集欄だけを初期値に戻す。保存するまで元のフレーズ集は消さない
+                textarea.value = DEFAULT_POOL.join('\n');
+                UiFeedback.alert('初期値に戻しました。保存すると反映されます。', alertAnchor);
+            });
+
+            byId('save-edit-btn').addEventListener('click', () => {
+                const result = validatePhrasePool(textarea.value);
+                if (!result.ok) {
+                    UiFeedback.alert(result.message, alertAnchor);
+                    return;
+                }
+                if (!PhrasePool.set(result.phrases)) UiFeedback.alert('保存できませんでした。', alertAnchor);
+                textarea.blur();
+                ModalManager.close(modal);
+                onStart();
+            });
+        }
+
+        function bindKeySets({ openBtn, onStart }) {
+            const modal = byId('all-keys-modal');
+            openBtn.addEventListener('click', () => ModalManager.open(modal));
+            ModalManager.bindClose(byId('cancel-all-keys-btn'), modal);
+            KEY_SET_BUTTON_IDS.forEach((id, groupIndex) => {
+                byId(id).addEventListener('click', () => {
+                    ModalManager.close(modal);
+                    onStart(buildKeySetText(groupIndex));
+                });
+            });
+        }
+
+        return { bindPaste, bindPhrases, bindKeySets };
+    })();
+
     // Export to global scope (Browser window / worker / node globalThis)
     global.SafeStorage = SafeStorage;
     global.escapeHtml = escapeHtml;
@@ -1060,7 +1221,6 @@
     global.TypingChecker = TypingChecker;
     global.CpmTracker = CpmTracker;
     global.DEFAULT_POOL = DEFAULT_POOL;
-    global.DEFAULT_SENTENCE_POOL = DEFAULT_POOL; // Alias for backward compatibility
     global.ALL_KEYS_GROUPS = ALL_KEYS_GROUPS;
     global.HistoryStore = HistoryStore;
     global.ModalManager = ModalManager;
@@ -1070,10 +1230,13 @@
     global.calcAccuracy = calcAccuracy;
     global.validatePhrasePool = validatePhrasePool;
     global.MAX_PRACTICE_CHARS = MAX_PRACTICE_CHARS;
-    global.EMOJI_REGEX = EMOJI_REGEX;
     global.setAppHeight = setAppHeight;
     global.ThemeManager = ThemeManager;
     global.HistoryUI = HistoryUI;
+    global.ImeInput = ImeInput;
+    global.PhrasePool = PhrasePool;
+    global.buildKeySetText = buildKeySetText;
+    global.PracticeDialogs = PracticeDialogs;
 
     // Export to CommonJS / Node.js if present
     if (typeof module !== 'undefined' && module.exports) {
@@ -1089,19 +1252,21 @@
             calcAccuracy,
             validatePhrasePool,
             MAX_PRACTICE_CHARS,
-            EMOJI_REGEX,
             setAppHeight,
             KanaMatcher,
             TypingChecker,
             CpmTracker,
             DEFAULT_POOL,
-            DEFAULT_SENTENCE_POOL: DEFAULT_POOL,
             ALL_KEYS_GROUPS,
             HistoryStore,
             ModalManager,
             UiFeedback,
             ThemeManager,
-            HistoryUI
+            HistoryUI,
+            ImeInput,
+            PhrasePool,
+            buildKeySetText,
+            PracticeDialogs
         };
     }
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

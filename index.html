@@ -342,7 +342,7 @@
             transition: transform 0.15s ease-in, opacity 0.15s ease-in;
         }
 
-        #custom-confirm-modal { 
+        #confirm-modal { 
             display: none; position: fixed; top: 50%; left: 50%; 
             transform: translate(-50%, -50%) scale(0.95); 
             opacity: 0;
@@ -351,31 +351,31 @@
             font-weight: 700; text-align: center; box-sizing: border-box; line-height: 1.5; font-size: 1.1rem; 
             transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease-out;
         }
-        body.dark-mode #custom-confirm-modal { box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
-        #custom-confirm-modal.is-open {
+        body.dark-mode #confirm-modal { box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        #confirm-modal.is-open {
             transform: translate(-50%, -50%) scale(1);
             opacity: 1;
         }
-        #custom-confirm-modal.is-closing {
+        #confirm-modal.is-closing {
             transform: translate(-50%, -50%) scale(0.95);
             opacity: 0;
             pointer-events: none;
             transition: transform 0.15s ease-in, opacity 0.15s ease-in;
         }
-        #custom-confirm-modal .modal-buttons { display: flex; gap: 10px; margin-top: 15px; justify-content: center; }
-        #custom-confirm-modal .btn { background-color: rgba(255, 255, 255, 0.2); color: white; border: 1px solid rgba(255, 255, 255, 0.5); flex: 1; }
-        #custom-confirm-modal .btn.error { background-color: var(--error-color); border: none; }
+        #confirm-modal .modal-buttons { display: flex; gap: 10px; margin-top: 15px; justify-content: center; }
+        #confirm-modal .btn { background-color: rgba(255, 255, 255, 0.2); color: white; border: 1px solid rgba(255, 255, 255, 0.5); flex: 1; }
+        #confirm-modal .btn.error { background-color: var(--error-color); border: none; }
 
         @media (prefers-reduced-motion: reduce) {
             .modal, .modal.is-closing,
             .modal-content, .modal.is-closing .modal-content,
-            #custom-confirm-modal, #custom-confirm-modal.is-closing,
+            #confirm-modal, #confirm-modal.is-closing,
             #custom-alert, #custom-alert.is-closing {
                 animation: none !important;
                 transition: none !important;
                 transform: none !important;
             }
-            #custom-confirm-modal, #custom-confirm-modal.is-closing {
+            #confirm-modal, #confirm-modal.is-closing {
                 transform: translate(-50%, -50%) !important;
             }
             #custom-alert, #custom-alert.is-closing {
@@ -438,7 +438,7 @@
             #layout-toggle-btn { font-size: 1.8rem; }
             .modal-content { max-width: 600px; }
             .modal-textarea { height: 40vh; }
-            #custom-confirm-modal { width: 400px; }
+            #confirm-modal { width: 400px; }
         }
     </style>
 </head>
@@ -555,15 +555,15 @@
     
     <div id="custom-alert">入力履歴を保存しました！</div>
 
-    <div id="custom-confirm-modal">
-        <div id="custom-confirm-message">確認</div>
+    <div id="confirm-modal">
+        <div id="confirm-modal-text">確認</div>
         <div class="modal-buttons">
-            <button id="custom-confirm-cancel-btn" class="btn">キャンセル</button>
-            <button id="custom-confirm-ok-btn" class="btn error">削除</button>
+            <button id="confirm-modal-cancel-btn" class="btn">キャンセル</button>
+            <button id="confirm-modal-ok-btn" class="btn error">削除</button>
         </div>
     </div>
 
-<script src="kana-core.js"></script>
+<script src="kana-core.js?v=26.12.25"></script>
 <script>
 (function () {
     'use strict';
@@ -711,7 +711,7 @@
             }
         }
 
-        return { init, pinInputTopOffset, forceShowArticleStart, scrollToActive };
+        return { init, forceShowArticleStart, scrollToActive };
     })();
 
     const LayoutManager = (() => {
@@ -772,54 +772,23 @@
         const saveCpmText = document.getElementById('save-cpm-text');
         const floatingPlaceholder = document.getElementById('floating-placeholder');
         
-        const POOL_STORAGE_KEY = 'kana_practice_custom_pool';
-
-        function loadPool() {
-            return SafeStorage.loadPool(POOL_STORAGE_KEY, DEFAULT_SENTENCE_POOL);
-        }
-
-        let activePool = loadPool();
         let currentArticle = '';
         let currentArticleChars = [];
-        let isCustomFile = false;
-        let allKeysClickCount = 0;
         let cachedSpans = [];
         let typingChecker = new TypingChecker('', { mode: 'document' });
         let cumulativeMistakes = 0;
         let isCompleting = false;
         let activeSpanIndex = 0;
         let lastRenderedLength = 0;
-        let imeCompletionFallbackTimer = null;
-        let isComposing = false;
-        let compositionStart = 0;
         let sessionId = 0; // init ごとに増やし、前の練習の遅延処理を無効にする
         let restoreFocusTimer = null;
 
         completionMsg.onclick = () => ModalManager.open(saveModal);
-        inputEl.addEventListener('compositionstart', () => {
-            isComposing = true;
-            compositionStart = Array.from(inputEl.value.slice(0, inputEl.selectionStart ?? inputEl.value.length)).length;
-        });
-        inputEl.addEventListener('compositionupdate', checkInput);
-        inputEl.addEventListener('compositionend', () => { 
-            isComposing = false; 
-            checkInput();
-        });
-
-        function setPool(newPool) { activePool = newPool; return SafeStorage.set(POOL_STORAGE_KEY, JSON.stringify(newPool)); }
-        function getPool() { return activePool; }
-        function resetPoolToDefault() { activePool = DEFAULT_SENTENCE_POOL.slice(); SafeStorage.remove(POOL_STORAGE_KEY); return activePool; }
-        function getCurrentArticle() { return currentArticle; }
-        function isCustom() { return isCustomFile; }
+        const ime = ImeInput.bind(inputEl, checkInput);
 
         function init(customText = null) {
             sessionId++;
-            if (typeof customText === 'string') {
-                currentArticle = customText; isCustomFile = true;
-            } else {
-                currentArticle = shuffle(activePool).slice(0, Math.min(6, activePool.length)).join('');
-                isCustomFile = false;
-            }
+            currentArticle = typeof customText === 'string' ? customText : PhrasePool.pick().join('');
 
             inputEl.readOnly = false;
             inputEl.classList.remove('disabled-input');
@@ -838,8 +807,7 @@
             lastRenderedLength = 0;
             activeSpanIndex = 0;
             isCompleting = false;
-            isComposing = false;
-            if (imeCompletionFallbackTimer) { clearTimeout(imeCompletionFallbackTimer); imeCompletionFallbackTimer = null; }
+            ime.reset();
             render();
             inputEl.focus();
 
@@ -895,7 +863,7 @@
             const isClassicMode = LayoutManager.getActiveLayout() === 'classic';
 
             const checkResult = typingChecker.check(inputChars, { 
-                isComposing, 
+                isComposing: ime.isComposing(), 
                 mode: isClassicMode ? 'classic' : 'document' 
             });
             cumulativeMistakes = checkResult.cumulativeMistakes;
@@ -944,22 +912,7 @@
 
             ViewportManager.scrollToActive(spans[activeIndex]);
 
-            if (checkResult.isComplete && isComposing) {
-                // 入力が続く間は待ち直す。漢字への変換待ちなら確定（compositionend）まで完了させない
-                if (imeCompletionFallbackTimer) { clearTimeout(imeCompletionFallbackTimer); imeCompletionFallbackTimer = null; }
-                if (TypingChecker.isAwaitingConversion(currentArticleChars, inputChars, compositionStart)) return;
-                imeCompletionFallbackTimer = setTimeout(() => {
-                    imeCompletionFallbackTimer = null;
-                    if (isCompleting) return;
-                    isComposing = false;
-                    checkInput();
-                }, 500);
-                return;
-            }
-
-            if (imeCompletionFallbackTimer) { clearTimeout(imeCompletionFallbackTimer); imeCompletionFallbackTimer = null; }
-
-            if (checkResult.isComplete) {
+            if (ime.confirmComplete(checkResult.isComplete, currentArticleChars, inputChars)) {
                 isCompleting = true;
                 handleCompletion(cumulativeMistakes, checkResult.totalTestableCount);
             }
@@ -1021,7 +974,7 @@
             clearTimeout(restoreFocusTimer);
             restoreFocusTimer = setTimeout(() => {
                 // 待っている間にモーダルが開いた／入力が始まった場合は邪魔しない
-                if (inputEl.readOnly || isComposing || ModalManager.isAnyOpen()) return;
+                if (inputEl.readOnly || ime.isComposing() || ModalManager.isAnyOpen()) return;
                 inputEl.focus();
                 const currentVal = inputEl.value;
                 inputEl.value = ''; inputEl.value = currentVal;
@@ -1038,20 +991,7 @@
             }, 300);
         }
 
-        function generateAllKeysText(groupIndex) {
-            let index;
-            if (typeof groupIndex === 'number') {
-                index = groupIndex % ALL_KEYS_GROUPS.length;
-            } else {
-                index = allKeysClickCount % ALL_KEYS_GROUPS.length;
-                allKeysClickCount++;
-            }
-            const groupString = ALL_KEYS_GROUPS[index];
-            return shuffle(groupString.split(/\s+/)).join('');
-        }
-
         CpmTracker.configure({ getInputLength: () => Array.from(inputEl.value).length, isReadOnly: () => inputEl.readOnly });
-        inputEl.addEventListener('input', checkInput);
 
         function onLayoutChange() {
             const isClassic = LayoutManager.getActiveLayout() === 'classic';
@@ -1074,11 +1014,8 @@
             }
         }
 
-        return { init, setPool, getPool, resetPoolToDefault, getCurrentArticle, isCustom, restoreFocusAndCaret, generateAllKeysText, onLayoutChange };
+        return { init, restoreFocusAndCaret, onLayoutChange };
     })();
-
-    const HistoryPanel = { init: () => HistoryUI.bind() };
-
 
     const SaveResultPanel = (() => {
         const saveModal = document.getElementById('save-modal');
@@ -1099,77 +1036,6 @@
         return { init };
     })();
 
-    const EditPoolPanel = (() => {
-        const editModal = document.getElementById('edit-modal');
-        const editBtn = document.getElementById('edit-btn');
-        const editTextarea = document.getElementById('edit-textarea');
-        const saveEditBtn = document.getElementById('save-edit-btn');
-        const cancelEditBtn = document.getElementById('cancel-edit-btn');
-        const resetEditBtn = document.getElementById('reset-edit-btn');
-
-        function init() {
-            editBtn.addEventListener('click', () => {
-                editTextarea.value = PracticeEngine.getPool().join('\n');
-                ModalManager.open(editModal, { onOpen: () => editTextarea.focus() });
-            });
-            ModalManager.bindClose(cancelEditBtn, editModal);
-            
-            resetEditBtn.addEventListener('click', () => {
-                // 編集欄だけを初期値に戻す。保存するまで元のフレーズ集は消さない
-                editTextarea.value = DEFAULT_POOL.join('\n');
-                UiFeedback.alert('初期値に戻しました。保存すると反映されます。', editTextarea);
-            });
-
-            saveEditBtn.addEventListener('click', () => {
-                const result = validatePhrasePool(editTextarea.value);
-                if (!result.ok) { UiFeedback.alert(result.message, editTextarea); return; }
-                const isDefault = result.phrases.join('\n') === DEFAULT_POOL.join('\n');
-                if (isDefault) PracticeEngine.resetPoolToDefault();
-                else if (!PracticeEngine.setPool(result.phrases)) UiFeedback.alert('保存できませんでした。', editTextarea);
-                editTextarea.blur(); ModalManager.close(editModal);
-                setTimeout(() => PracticeEngine.init(), 50);
-            });
-        }
-        return { init };
-    })();
-
-    const PastePanel = (() => {
-        const pasteModal = document.getElementById('paste-modal');
-        const pasteBtn = document.getElementById('paste-btn');
-        const pasteTextarea = document.getElementById('paste-textarea');
-        const savePasteBtn = document.getElementById('save-paste-btn');
-        const cancelPasteBtn = document.getElementById('cancel-paste-btn');
-        const clearPasteBtn = document.getElementById('clear-paste-btn');
-
-        const STORAGE_KEY = 'kana_practice_last_paste';
-
-        function init() {
-            pasteBtn.addEventListener('click', () => {
-                pasteTextarea.value = SafeStorage.get(STORAGE_KEY, '');
-                ModalManager.open(pasteModal, { onOpen: () => pasteTextarea.focus() });
-            });
-            ModalManager.bindClose(cancelPasteBtn, pasteModal);
-            
-            clearPasteBtn.addEventListener('click', () => {
-                pasteTextarea.value = ''; SafeStorage.remove(STORAGE_KEY); UiFeedback.alert('クリアしました。', pasteTextarea);
-            });
-
-            savePasteBtn.addEventListener('click', () => {
-                SafeStorage.set(STORAGE_KEY, pasteTextarea.value);
-                const continuousText = sanitizePracticeText(pasteTextarea.value.replace(/[\s\r\n]+/g, ''));
-                if (continuousText.length === 0) { UiFeedback.alert('テキストが入力されていません。'); return; }
-                if (Array.from(continuousText).length > 1500) {
-                    UiFeedback.alert('1,500文字以内の文章を入力してください。', pasteTextarea);
-                    return;
-                }
-
-                pasteTextarea.blur(); ModalManager.close(pasteModal);
-                setTimeout(() => PracticeEngine.init(continuousText), 50);
-            });
-        }
-        return { init };
-    })();
-
     const ControlsPanel = (() => {
         function init() {
             const resetBtn = document.getElementById('reset-btn');
@@ -1180,32 +1046,13 @@
         return { init };
     })();
 
-    const AllKeysPanel = (() => {
-        const allKeysModal = document.getElementById('all-keys-modal');
-        const allKeysBtn = document.getElementById('all-keys-btn');
-        const cancelBtn = document.getElementById('cancel-all-keys-btn');
-
+    const DialogsPanel = (() => {
         function init() {
-            if (allKeysBtn && allKeysModal) {
-                allKeysBtn.addEventListener('click', () => ModalManager.open(allKeysModal));
-            }
-            if (cancelBtn && allKeysModal) {
-                ModalManager.bindClose(cancelBtn, allKeysModal);
-            }
-            [
-                ['all-keys-hiragana-btn', 0],
-                ['all-keys-katakana-btn', 1],
-                ['all-keys-youon-btn', 2],
-                ['all-keys-gairai-btn', 3]
-            ].forEach(([btnId, groupIndex]) => {
-                const btn = document.getElementById(btnId);
-                if (btn && allKeysModal) {
-                    btn.addEventListener('click', () => {
-                        ModalManager.close(allKeysModal);
-                        PracticeEngine.init(PracticeEngine.generateAllKeysText(groupIndex));
-                    });
-                }
-            });
+            // 閉じる処理と重ならないよう、少し待ってから練習を始める
+            const startSoon = (text) => setTimeout(() => PracticeEngine.init(text), 50);
+            PracticeDialogs.bindPaste({ openBtn: document.getElementById('paste-btn'), onStart: startSoon, alertNearTextarea: true });
+            PracticeDialogs.bindPhrases({ openBtn: document.getElementById('edit-btn'), onStart: startSoon, alertNearTextarea: true });
+            PracticeDialogs.bindKeySets({ openBtn: document.getElementById('all-keys-btn'), onStart: PracticeEngine.init });
         }
         return { init };
     })();
@@ -1214,11 +1061,9 @@
     LayoutManager.init(); 
     ViewportManager.init();
     ControlsPanel.init();
-    HistoryPanel.init(); 
+    HistoryUI.bind();
     SaveResultPanel.init(); 
-    EditPoolPanel.init(); 
-    PastePanel.init();
-    AllKeysPanel.init();
+    DialogsPanel.init();
 
     // bfcache から復元された場合（戻るジェスチャー等）、別ページで変更したテーマ／フレーズ集を反映するため再読み込み
     window.addEventListener('pageshow', (e) => { if (e.persisted) window.location.reload(); });
